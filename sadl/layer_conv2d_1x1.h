@@ -33,6 +33,7 @@
 #pragma once
 #include <cmath>
 #include "layer.h"
+#include "layer_conv2d_by_filters.h"
 #if __AVX2__
 #include <immintrin.h>
 #endif
@@ -44,8 +45,51 @@ namespace layers
 // ////////////////////////////////////////////////////////////////////////////////////////////////////////
 // 1x1
 // ////////////////////////////////////////////////////////////////////////////////////////////////////////
+template<typename T> template<int s_h, int s_w> bool Conv2D<T>::conv2d_1x1_s_by_filters(const Tensor<T> & /*A*/, const Tensor<T> & /*kernel*/)
+{
+  return false;
+}
+
+#if SADL_CONV_BY_FILTERS
+// No padding, equal strides. Each output sums its terms as the scalar
+// kernels do (the depth ascending), with the scalar rounding, so the output
+// is the same bit for bit.
+template<> template<int s_h, int s_w> inline bool Conv2D<float>::conv2d_1x1_s_by_filters(const Tensor<float> &A, const Tensor<float> &kernel)
+{
+  using namespace by_filters;
+  const int in_H{ A.dims()[1] };
+  const int in_W{ A.dims()[2] };
+  const int in_D{ A.dims()[3] };
+  const int nb_filters{ kernel.dims()[2] };
+  if (s_h != s_w || m_groups != 1 || nb_filters % W != 0 || kernel.dims()[3] != in_D || A.dims()[0] != 1)
+    return false;
+  if (m_pads[0] != 0 || m_pads[1] != 0)
+    return false;
+  const int out_H = (in_H + s_h - 1) / s_h;
+  const int out_W = (in_W + s_w - 1) / s_w;
+  if (m_out.dims()[1] != out_H || m_out.dims()[2] != out_W)
+    return false;
+#if DEBUG_PATH
+  std::cout << __PRETTY_FUNCTION__ << std::endl;
+#endif
+  const float *k = repack(kernel, m_kernelByFilters, m_canCacheTransformedKernel);
+  parallel_rows(0, out_H, 1, conv_work(m_out, kernel), [&](int oi) {
+    row<1>(
+      out_W, k, in_D, nb_filters, 1,
+      [&](int oj, const float *(&a)[1], float *&out) {
+        a[0] = A.addr(0, oi * s_h, oj * s_w, 0);
+        out  = &m_out(0, oi, oj, 0);
+      },
+      [](int) { return Order::TapMajor; });
+  });
+  return true;
+}
+#endif
+
 template<typename T> template<int s_h, int s_w> void Conv2D<T>::conv2d_1x1_s_dispatch(const Tensor<T> &A, const Tensor<T> &kernel)
 {
+  if (conv2d_1x1_s_by_filters<s_h, s_w>(A, kernel))
+    return;
 #if __AVX2__
 #define CONV_MOD8 simd8_conv2d_1x1_s_d
 #define CONV_MOD16 simd16_conv2d_1x1_s_d

@@ -33,6 +33,7 @@
 #pragma once
 #include <cmath>
 #include "layer.h"
+#include "layer_conv2d_by_filters.h"
 #if __AVX2__
 #include <immintrin.h>
 #endif
@@ -44,6 +45,89 @@ namespace layers
 // ////////////////////////////////////////////////////////////////////////////////////////////////////////
 // 3x3
 // ////////////////////////////////////////////////////////////////////////////////////////////////////////
+template<typename T> template<int s_h, int s_w> bool Conv2D<T>::conv2d_3x3_s_by_filters(const Tensor<T> & /*A*/, const Tensor<T> & /*kernel*/)
+{
+  return false;
+}
+
+#if SADL_CONV_BY_FILTERS
+// Strides 1 and 2 with the top and left padding 1 (the bottom and right one
+// only sets the output size), or stride 1 with no padding. Output (oi, oj)
+// is centred on input (oi * s_h + 1 - pad, oj * s_w + 1 - pad), as in the
+// scalar kernels. Each output sums its terms in the order of the scalar
+// kernel that computes it last in a build without AVX2, with the scalar
+// rounding, so the output is the same bit for bit:
+// - conv2d_3x3_s_peel (the centres on the input's border) and
+//   conv2d_3x3_s_g1_core (the inside, for the depths not below): taps
+//   (0,0), (0,1), ..., (2,2), the depth ascending within each, the taps
+//   outside the input skipped;
+// - conv2d_3x3_s_g1_d_core (the inside, for the depths its dispatch lists):
+//   the depth ascending, the nine taps within each.
+// With groups the scalar kernels are conv2d_ixj_s_peel and conv2d_ixj_s_core:
+// taps first, the group's depth ascending within each, for every output.
+template<> template<int s_h, int s_w> inline bool Conv2D<float>::conv2d_3x3_s_by_filters(const Tensor<float> &A, const Tensor<float> &kernel)
+{
+  using namespace by_filters;
+  const int in_H{ A.dims()[1] };
+  const int in_W{ A.dims()[2] };
+  const int in_D{ A.dims()[3] };
+  const int nb_filters{ kernel.dims()[2] };
+  const int pad{ m_pads[0] };
+  if (s_h < 1 || s_h > 2 || s_w < 1 || s_w > 2 || m_groups < 1 || A.dims()[0] != 1)
+    return false;
+  if (in_D % m_groups != 0 || nb_filters % m_groups != 0 || (nb_filters / m_groups) % W != 0 || kernel.dims()[3] != in_D / m_groups)
+    return false;
+  // in_D 6 can take conv2d_3x3_s_g1_core when a transformed kernel is cached
+  if ((m_groups == 1 && in_D == 6) || in_H < 3 || in_W < 3)
+    return false;
+  if (m_pads[1] != pad || (pad != 1 && (pad != 0 || s_h != 1 || s_w != 1)))
+    return false;
+  // the outputs the scalar kernels write: every centre up to the last row
+  // and column (padding 1), the inside (padding 0)
+  const int out_H = pad == 1 ? (in_H - 1) / s_h + 1 : in_H - 2;
+  const int out_W = pad == 1 ? (in_W - 1) / s_w + 1 : in_W - 2;
+  if (m_out.dims()[1] != out_H || m_out.dims()[2] != out_W)
+    return false;
+#if DEBUG_PATH
+  std::cout << __PRETTY_FUNCTION__ << std::endl;
+#endif
+  bool depth_major_inside = false;
+  if (m_groups == 1)
+  {
+    switch (in_D)
+    {
+    case 1: case 2: case 4: case 8: case 16: case 24: case 32: case 48: case 64: case 72: case 96: case 128:
+      depth_major_inside = true;
+      break;
+    default:
+      break;
+    }
+  }
+  const float *k = repack(kernel, m_kernelByFilters, m_canCacheTransformedKernel);
+  parallel_rows(0, out_H, 1, conv_work(m_out, kernel), [&](int oi) {
+    const int  ci         = oi * s_h + 1 - pad;   // the centre's input row
+    const bool inside_row = ci >= 1 && ci <= in_H - 2;
+    row<9>(
+      out_W, k, in_D / m_groups, nb_filters, m_groups,
+      [&](int oj, const float *(&a)[9], float *&out) {
+        const int cj = oj * s_w + 1 - pad;
+        for (int ki = 0; ki < 3; ++ki)
+          for (int kj = 0; kj < 3; ++kj)
+          {
+            const int ii = ci + ki - 1, jj = cj + kj - 1;
+            a[ki * 3 + kj] = (ii >= 0 && ii < in_H && jj >= 0 && jj < in_W) ? A.addr(0, ii, jj, 0) : nullptr;
+          }
+        out = &m_out(0, oi, oj, 0);
+      },
+      [&](int oj) {
+        const int cj = oj * s_w + 1 - pad;
+        return depth_major_inside && inside_row && cj >= 1 && cj <= in_W - 2 ? Order::DepthMajor : Order::TapMajor;
+      });
+  });
+  return true;
+}
+#endif
+
 template<typename T> template<int s_h, int s_w> void Conv2D<T>::conv2d_3x3_s_peel(const Tensor<T> &A, const Tensor<T> &kernel)
 {
   constexpr int im_nb      = 0;

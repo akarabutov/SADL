@@ -85,10 +85,12 @@ protected:
 
   template<int s_h, int s_w> void conv2d_2x2_s(const Tensor<T> &A, const Tensor<T> &kernel);
 
-  // float, one group: several filters at once, each output summed in
-  // conv2d_2x2_s's order; false: not handled
+  // float, several filters at once (layer_conv2d_by_filters.h), each output
+  // summed in the scalar kernels' order; false: not handled
   template<int s_h, int s_w> bool conv2d_2x2_s_by_filters(const Tensor<T> &A, const Tensor<T> &kernel);
-  std::vector<T> m_kernel2x2;   // the kernel as [ki][kj][d][filter], for conv2d_2x2_s_by_filters
+  template<int s_h, int s_w> bool conv2d_3x3_s_by_filters(const Tensor<T> &A, const Tensor<T> &kernel);
+  template<int s_h, int s_w> bool conv2d_1x1_s_by_filters(const Tensor<T> &A, const Tensor<T> &kernel);
+  std::vector<T> m_kernelByFilters;   // the kernel as [tap][depth][filter], for those
 
   // 1x1
   template<int s_h, int s_w> void conv2d_1x1_s_dispatch(const Tensor<T> &A, const Tensor<T> &kernel);
@@ -453,6 +455,9 @@ template<typename T> template<int s_h, int s_w> bool Conv2D<T>::apply_s(const Te
   assert(A.dims()[1] > 1);
   assert(A.dims()[2] > 1);
 
+  // float 3x3, groups or not (layer_conv2d_by_filters.h)
+  if (k_size_h == 3 && k_size_w == 3 && conv2d_3x3_s_by_filters<s_h, s_w>(A, kernel))
+      return true;
 
   // if (m_groups == 1 || (m_groups== 2 && A.dims()[3] == 16)) // function only optimized for group=1
   if (m_groups == 1) // function only optimized for group=1 or group=2 with inD=16 (int16) or inD=8 (int8)

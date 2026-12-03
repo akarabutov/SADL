@@ -33,13 +33,11 @@
 #pragma once
 #include <cmath>
 #include "layer.h"
+#include "layer_conv2d_by_filters.h"
 #if __AVX2__
 #include <immintrin.h>
-#define SADL_2X2_BY_FILTERS 1
-#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#include <emmintrin.h>
-#define SADL_2X2_BY_FILTERS 1
 #endif
+
 
 namespace sadl
 {
@@ -53,97 +51,13 @@ template<typename T> template<int s_h, int s_w> bool Conv2D<T>::conv2d_2x2_s_by_
   return false;
 }
 
-#if SADL_2X2_BY_FILTERS
-namespace detail_2x2
-{
-// W filters of one output pixel in a vector register. Multiply and add stay
-// two operations (no FMA): each lane rounds like the scalar x += a * k.
-#if __AVX2__
-constexpr int W = 8;
-using V         = __m256;
-inline V    vzero() { return _mm256_setzero_ps(); }
-inline V    vset1(float a) { return _mm256_set1_ps(a); }
-inline V    vload(const float *p) { return _mm256_loadu_ps(p); }
-inline V    vmuladd(V s, V a, V k) { return _mm256_add_ps(s, _mm256_mul_ps(a, k)); }
-inline void vstore(float *p, V v) { _mm256_storeu_ps(p, v); }
-#else
-constexpr int W = 4;
-using V         = __m128;
-inline V    vzero() { return _mm_setzero_ps(); }
-inline V    vset1(float a) { return _mm_set1_ps(a); }
-inline V    vload(const float *p) { return _mm_loadu_ps(p); }
-inline V    vmuladd(V s, V a, V k) { return _mm_add_ps(s, _mm_mul_ps(a, k)); }
-inline void vstore(float *p, V v) { _mm_storeu_ps(p, v); }
-#endif
-
-// Vectors per pixel in the main register block: 2 pixels x 4 vectors, eight
-// accumulators.
-constexpr int kVectors = 4;
-
-// NV * W filters [f, f + NV * W) of NP pixels: the pixels' inputs a[p][tap]
-// (null: the tap is outside the input, its terms are skipped as in the
-// scalar code), the kernel k as [tap][d][filter]; out[p] + f gets the sums.
-template<int NP, int NV> inline void block(const float *(*a)[4], const float *k, int in_D, int nb_filters, int f, float *const *out)
-{
-  V s[NP][NV];
-  for (int p = 0; p < NP; ++p)
-    for (int v = 0; v < NV; ++v)
-      s[p][v] = vzero();
-  for (int tap = 0; tap < 4; ++tap)
-  {
-    bool any = false;
-    for (int p = 0; p < NP; ++p)
-      any |= a[p][tap] != nullptr;
-    if (!any)
-      continue;
-    const float *kt = k + int64_t(tap) * in_D * nb_filters + f;
-    if (NP == 1 || (a[0][tap] != nullptr && a[NP - 1][tap] != nullptr))
-    {
-      // every pixel has the tap (the pixels of a call share their rows; a
-      // missing column is only ever the last pixel's)
-      for (int d = 0; d < in_D; ++d)
-      {
-        const float *kd = kt + int64_t(d) * nb_filters;
-        V            kv[NV];
-        for (int v = 0; v < NV; ++v)
-          kv[v] = vload(kd + v * W);
-        for (int p = 0; p < NP; ++p)
-        {
-          const V x = vset1(a[p][tap][d]);
-          for (int v = 0; v < NV; ++v)
-            s[p][v] = vmuladd(s[p][v], x, kv[v]);
-        }
-      }
-    }
-    else
-    {
-      for (int p = 0; p < NP; ++p)
-      {
-        if (a[p][tap] == nullptr)
-          continue;
-        for (int d = 0; d < in_D; ++d)
-        {
-          const float *kd = kt + int64_t(d) * nb_filters;
-          const V      x  = vset1(a[p][tap][d]);
-          for (int v = 0; v < NV; ++v)
-            s[p][v] = vmuladd(s[p][v], x, vload(kd + v * W));
-        }
-      }
-    }
-  }
-  for (int p = 0; p < NP; ++p)
-    for (int v = 0; v < NV; ++v)
-      vstore(out[p] + f + v * W, s[p][v]);
-}
-}   // namespace detail_2x2
-
+#if SADL_CONV_BY_FILTERS
 // Each output sums its terms in conv2d_2x2_s's order (taps (0,0), (0,1),
 // (1,0), (1,1), the depth ascending within each, the taps outside the input
-// skipped) with the scalar rounding, so the output is the same bit for bit;
-// the vectors hold neighbouring filters of one pixel.
+// skipped) with the scalar rounding, so the output is the same bit for bit.
 template<> template<int s_h, int s_w> inline bool Conv2D<float>::conv2d_2x2_s_by_filters(const Tensor<float> &A, const Tensor<float> &kernel)
 {
-  using namespace detail_2x2;
+  using namespace by_filters;
   const int in_H{ A.dims()[1] };
   const int in_W{ A.dims()[2] };
   const int in_D{ A.dims()[3] };
@@ -153,53 +67,24 @@ template<> template<int s_h, int s_w> inline bool Conv2D<float>::conv2d_2x2_s_by
 #if DEBUG_PATH
   std::cout << __PRETTY_FUNCTION__ << std::endl;
 #endif
-  const size_t k_size = size_t(4) * in_D * nb_filters;
-  if (!m_canCacheTransformedKernel || m_kernel2x2.size() != k_size)
-  {
-    m_kernel2x2.resize(k_size);
-    for (int ki = 0; ki < 2; ++ki)
-      for (int kj = 0; kj < 2; ++kj)
-        for (int filter = 0; filter < nb_filters; ++filter)
-          for (int d = 0; d < in_D; ++d)
-            m_kernel2x2[(size_t(ki * 2 + kj) * in_D + d) * nb_filters + filter] = kernel(ki, kj, filter, d);
-  }
-  const float *k = m_kernel2x2.data();
-
+  const int out_W = (in_W + s_w - 1) / s_w;
+  if (m_out.dims()[1] != (in_H + s_h - 1) / s_h || m_out.dims()[2] != out_W)
+    return false;
+  const float *k = repack(kernel, m_kernelByFilters, m_canCacheTransformedKernel);
   parallel_rows(0, in_H, s_h, conv_work(m_out, kernel), [&](int im_i) {
-    const int oi = im_i / s_h;
-    auto taps = [&](int im_j, const float *(&a)[4], float *&out) {
-      for (int fi = 0; fi < 2; ++fi)
-        for (int fj = 0; fj < 2; ++fj)
-        {
-          const int ii = im_i + fi, jj = im_j + fj;
-          a[fi * 2 + fj] = (ii < in_H && jj < in_W) ? A.addr(0, ii, jj, 0) : nullptr;
-        }
-      out = &m_out(0, oi, im_j / s_w, 0);
-    };
-    int im_j = 0;
-    for (; im_j + s_w < in_W; im_j += 2 * s_w)
-    {
-      const float *a[2][4];
-      float       *out[2];
-      taps(im_j, a[0], out[0]);
-      taps(im_j + s_w, a[1], out[1]);
-      int f = 0;
-      for (; f + kVectors * W <= nb_filters; f += kVectors * W)
-        detail_2x2::block<2, kVectors>(a, k, in_D, nb_filters, f, out);
-      for (; f < nb_filters; f += W)
-        detail_2x2::block<2, 1>(a, k, in_D, nb_filters, f, out);
-    }
-    for (; im_j < in_W; im_j += s_w)
-    {
-      const float *a[1][4];
-      float       *out[1];
-      taps(im_j, a[0], out[0]);
-      int f = 0;
-      for (; f + kVectors * W <= nb_filters; f += kVectors * W)
-        detail_2x2::block<1, kVectors>(a, k, in_D, nb_filters, f, out);
-      for (; f < nb_filters; f += W)
-        detail_2x2::block<1, 1>(a, k, in_D, nb_filters, f, out);
-    }
+    row<4>(
+      out_W, k, in_D, nb_filters, 1,
+      [&](int oj, const float *(&a)[4], float *&out) {
+        const int im_j = oj * s_w;
+        for (int ki = 0; ki < 2; ++ki)
+          for (int kj = 0; kj < 2; ++kj)
+          {
+            const int ii = im_i + ki, jj = im_j + kj;
+            a[ki * 2 + kj] = (ii < in_H && jj < in_W) ? A.addr(0, ii, jj, 0) : nullptr;
+          }
+        out = &m_out(0, im_i / s_h, oj, 0);
+      },
+      [](int) { return Order::TapMajor; });
   });
   return true;
 }
