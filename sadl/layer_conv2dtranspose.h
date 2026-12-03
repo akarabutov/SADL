@@ -31,12 +31,14 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 #pragma once
+#include <algorithm>
 #include <cmath>
 #if __AVX2__
 #include <immintrin.h>
 #endif
 
 #include "layer.h"
+#include "layer_conv2d_by_filters.h"
 
 namespace sadl
 {
@@ -61,6 +63,11 @@ protected:
   // should never be used
   void conv2dtranspose(int nb_filters, int in_D, const Tensor<T> &A, const Tensor<T> &kernel);
   void conv2dtranspose_2x2(int nb_filters, int in_D, const Tensor<T> &A, const Tensor<T> &kernel);
+  // float, several filters at once (layer_conv2d_by_filters.h), each output
+  // the same as conv2dtranspose's or conv2dtranspose_2x2's; false if it does
+  // not apply
+  bool           conv2dtranspose_by_filters(const Tensor<T> &A, const Tensor<T> &kernel);
+  std::vector<T> m_kernelByFilters;
 #if __AVX2__
   template<int in_D> void conv2dtranspose_simd256(int nb_filters, const Tensor<T> &A, const Tensor<T> &kernel);
   template<int in_D> void conv2dtranspose_2x2_simd256(int nb_filters, const Tensor<T> &A, const Tensor<T> &kernel);
@@ -99,6 +106,8 @@ template<typename T> bool Conv2DTranspose<T>::apply(std::vector<Tensor<T> *> &in
   // const int left{ m_pads[1] };
   // int       start_h{ half_size - top };
   // int       start_w{ half_size - left };
+  if (conv2dtranspose_by_filters(A, kernel))
+    return true;
   if (in[1]->dims()[0] ==2)
   {
 #if __AVX512F__
@@ -471,9 +480,125 @@ template<typename T> void Conv2DTranspose<T>::conv2dtranspose_2x2(int nb_filters
   });
 }
 
+template<typename T> bool Conv2DTranspose<T>::conv2dtranspose_by_filters(const Tensor<T> & /*A*/, const Tensor<T> & /*kernel*/)
+{
+  return false;
+}
+
+#if SADL_CONV_BY_FILTERS
+// Each output gets the terms of conv2dtranspose (or conv2dtranspose_2x2) in
+// the same order with the same rounding, so it is the same bit for bit:
+// - kernel 2: one sum over the depth, out(i, j) = sum_d A(i/2, j/2, d) k(i%2, j%2, d);
+// - kernels 3 to 5: out(i, j) = m_tempo(i + half, j + half), which starts at
+//   0 and then adds, input rows then columns ascending, each reaching input
+//   pixel's sum over the depth.
+// Pixels j and j + 2 use the same kernel taps: they go in pairs.
+template<> inline bool Conv2DTranspose<float>::conv2dtranspose_by_filters(const Tensor<float> &A, const Tensor<float> &kernel)
+{
+  using namespace by_filters;
+  const int k_size     = kernel.dims()[0];
+  const int nb_filters = m_out.dims()[3];
+  const int in_D       = A.dims()[3];
+  const int out_h      = m_out.dims()[1];
+  const int out_w      = m_out.dims()[2];
+  if (A.dims()[0] != 1 || kernel.dims()[1] != k_size || kernel.dims()[2] != nb_filters || kernel.dims()[3] != in_D || nb_filters % W != 0)
+    return false;
+  if (k_size < 2 || k_size > 5 || m_strides[1] != 2 || m_strides[2] != 2 || (out_h + 1) / 2 > A.dims()[1] || (out_w + 1) / 2 > A.dims()[2])
+    return false;
+#if DEBUG_PATH
+  std::cout << __PRETTY_FUNCTION__ << std::endl;
+#endif
+  const float  *k          = repack(kernel, m_kernelByFilters, false);
+  const int64_t tap_stride = int64_t(in_D) * nb_filters;
+  if (k_size == 2)
+  {
+    parallel_rows(0, out_h, 1, conv_work(m_out, kernel), [&](int oi) {
+      const int i1 = oi / 2;
+      for (int par = 0; par < 2; ++par)
+      {
+        const float *kt = k + ((oi % 2) * 2 + par) * tap_stride;
+        int          oj = par;
+        for (; oj + 2 < out_w; oj += 4)
+        {
+          const float *a[2][1] = { { A.addr(0, i1, oj / 2, 0) }, { A.addr(0, i1, oj / 2 + 1, 0) } };
+          float       *out[2]  = { &m_out(0, oi, oj, 0), &m_out(0, oi, oj + 2, 0) };
+          pixels<1, Order::TapMajor, 2>(a, kt, in_D, nb_filters, 1, out);
+        }
+        for (; oj < out_w; oj += 2)
+        {
+          const float *a[1][1] = { { A.addr(0, i1, oj / 2, 0) } };
+          float       *out[1]  = { &m_out(0, oi, oj, 0) };
+          pixels<1, Order::TapMajor, 1>(a, kt, in_D, nb_filters, 1, out);
+        }
+      }
+    });
+    return true;
+  }
+  const int half = (k_size - 1) / 2;
+  // The input pixels reaching m_tempo row or column t = o + half, ascending:
+  // m = 2 * index, tap = t - m; at most 3 for a kernel of 5.
+  auto reaching = [&](int o, int n_out, int(&index)[3], int(&tap)[3]) {
+    const int t = o + half;
+    int       n = 0;
+    for (int m = std::max(0, t - k_size + 1); m <= t && m < n_out; ++m)
+      if (m % 2 == 0)
+      {
+        index[n] = m / 2;
+        tap[n]   = t - m;
+        ++n;
+      }
+    return n;
+  };
+  parallel_rows(0, out_h, 1, conv_work(m_out, kernel), [&](int oi) {
+    int       ri[3], rk[3];
+    const int nr = reaching(oi, out_h, ri, rk);
+    std::vector<float> sums(2 * size_t(nb_filters));
+    for (int par = 0; par < 2; ++par)
+    {
+      for (int oj = par; oj < out_w;)
+      {
+        int       cj[2][3], ck[2][3];
+        const int nc   = reaching(oj, out_w, cj[0], ck[0]);
+        bool      pair = oj + 2 < out_w && reaching(oj + 2, out_w, cj[1], ck[1]) == nc;
+        for (int c = 0; pair && c < nc; ++c)
+          pair = ck[1][c] == ck[0][c];
+        const int np     = pair ? 2 : 1;
+        float    *out[2] = { &m_out(0, oi, oj, 0), pair ? &m_out(0, oi, oj + 2, 0) : nullptr };
+        for (int p = 0; p < np; ++p)
+          for (int f = 0; f < nb_filters; f += W)
+            vstore(out[p] + f, vzero());
+        for (int r = 0; r < nr; ++r)
+        {
+          for (int c = 0; c < nc; ++c)
+          {
+            const float *kt = k + (rk[r] * k_size + ck[0][c]) * tap_stride;
+            if (pair)
+            {
+              const float *a[2][1] = { { A.addr(0, ri[r], cj[0][c], 0) }, { A.addr(0, ri[r], cj[1][c], 0) } };
+              float       *s[2]    = { sums.data(), sums.data() + nb_filters };
+              pixels<1, Order::TapMajor, 2>(a, kt, in_D, nb_filters, 1, s);
+            }
+            else
+            {
+              const float *a[1][1] = { { A.addr(0, ri[r], cj[0][c], 0) } };
+              float       *s[1]    = { sums.data() };
+              pixels<1, Order::TapMajor, 1>(a, kt, in_D, nb_filters, 1, s);
+            }
+            for (int p = 0; p < np; ++p)
+              for (int f = 0; f < nb_filters; f += W)
+                vstore(out[p] + f, vadd(vload(out[p] + f), vload(sums.data() + p * nb_filters + f)));
+          }
+        }
+        oj += 2 * np;
+      }
+    }
+  });
+  return true;
+}
+#endif
 
 #if __AVX2__
-template<> 
+template<>
 template<int in_D>
 void Conv2DTranspose<float>::conv2dtranspose_2x2_simd256(int nb_filters, const Tensor<float> &A, const Tensor<float> &kernel) 
 {

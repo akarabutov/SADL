@@ -48,7 +48,8 @@ namespace sadl
 namespace layers
 {
 // Float convolutions with several filters of one output pixel in a vector
-// register (Conv2D::conv2d_2x2_s_by_filters, conv2d_3x3_s_by_filters).
+// register (Conv2D::conv2d_2x2_s_by_filters, conv2d_3x3_s_by_filters,
+// Conv2DTranspose::conv2dtranspose_by_filters).
 //
 // Each output is the scalar kernels' sum: the same terms added one by one in
 // the same order, a multiply then an add (no FMA), so it is the same bit for
@@ -62,6 +63,7 @@ inline V    vzero() { return _mm256_setzero_ps(); }
 inline V    vset1(float a) { return _mm256_set1_ps(a); }
 inline V    vload(const float *p) { return _mm256_loadu_ps(p); }
 inline V    vmuladd(V s, V a, V k) { return _mm256_add_ps(s, _mm256_mul_ps(a, k)); }
+inline V    vadd(V a, V b) { return _mm256_add_ps(a, b); }
 inline void vstore(float *p, V v) { _mm256_storeu_ps(p, v); }
 #else
 constexpr int W = 4;
@@ -70,6 +72,7 @@ inline V    vzero() { return _mm_setzero_ps(); }
 inline V    vset1(float a) { return _mm_set1_ps(a); }
 inline V    vload(const float *p) { return _mm_loadu_ps(p); }
 inline V    vmuladd(V s, V a, V k) { return _mm_add_ps(s, _mm_mul_ps(a, k)); }
+inline V    vadd(V a, V b) { return _mm_add_ps(a, b); }
 inline void vstore(float *p, V v) { _mm_storeu_ps(p, v); }
 #endif
 
