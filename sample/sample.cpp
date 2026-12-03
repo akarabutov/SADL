@@ -41,9 +41,10 @@ using namespace std;
 
 namespace
 {
-template<typename T> void infer(const string &filename, int override)
+template<typename T> void infer(const string &filename, int override, int threads)
 {
   sadl::Model<T> model;
+  model.setThreads(threads);
   ifstream       file(filename, ios::binary);
   cout << "[INFO] Model loading" << endl;
   if (!model.load(file))
@@ -98,27 +99,28 @@ template<typename T> void infer(const string &filename, int override)
 
 int main(int argc, char **argv)
 {
-  if (argc != 2 && argc !=3 )
+  if (argc < 2 || argc > 4)
   {
-    cout << "[ERROR] sample filename_model [override_size]" << endl;
+    cout << "[ERROR] sample filename_model [override_size [threads]]" << endl;
     return 1;
   }
 
   const string filename_model = argv[1];
   int override=-1;
-  if (argc==3) override=atoi(argv[2]);
+  if (argc>=3) override=atoi(argv[2]);
+  const int threads = argc == 4 ? atoi(argv[3]) : 1;   // the caller's included; 1: no other thread
 
   sadl::layers::TensorInternalType::Type type_model = getModelType(filename_model);
   switch (type_model)
   {
   case sadl::layers::TensorInternalType::Float:
-    infer<float>(filename_model,override);
+    infer<float>(filename_model,override,threads);
     break;
   case sadl::layers::TensorInternalType::Int32:
-    infer<int32_t>(filename_model,override);
+    infer<int32_t>(filename_model,override,threads);
     break;
   case sadl::layers::TensorInternalType::Int16:
-    infer<int16_t>(filename_model,override);
+    infer<int16_t>(filename_model,override,threads);
     break;
   default:
     cerr << "[ERROR] unsupported type" << endl;

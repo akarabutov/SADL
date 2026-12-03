@@ -504,7 +504,7 @@ template<typename T> template<int s_h, int s_w,int o_i,int o_j> void Conv2D<T>::
 #endif
   //assert(start_h + s_h - half_size_h >= 0);
  // assert(start_w + s_w - half_size_w >= 0);
-  for (int im_i = start_h + s_h/2; im_i < in_H - start_h; im_i += s_h)
+  parallel_rows(start_h + s_h/2, in_H - start_h, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_w + s_w/2; im_j < in_W - start_w; im_j += s_w)
     {
@@ -533,7 +533,7 @@ template<typename T> template<int s_h, int s_w,int o_i,int o_j> void Conv2D<T>::
         m_out(im_nb, (im_i -o_i)/ s_h, (im_j - o_j )/ s_w , filter) = static_cast<T>(x);
       }
     }
-  }
+  });
 }
 
 template<typename T> template<int s_h, int s_w,int o_i,int o_j> void Conv2D<T>::conv2d_3x3_s_g1_core_dispatch(const Tensor<T> &A, const Tensor<T> &kernel)
@@ -678,7 +678,7 @@ template<typename T> template<int in_D, int s_h, int s_w,int o_i,int o_j> void C
   std::cout<<__PRETTY_FUNCTION__<<std::endl;
 #endif
 
-  for (int im_i = start_h + s_h/2; im_i < in_H - start_h; im_i += s_h)
+  parallel_rows(start_h + s_h/2, in_H - start_h, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_w + s_w/2; im_j < in_W - start_w; im_j += s_w)
     {
@@ -707,7 +707,7 @@ template<typename T> template<int in_D, int s_h, int s_w,int o_i,int o_j> void C
         m_out(im_nb, (im_i -o_i)/ s_h, (im_j - o_j )/ s_w , filter) = static_cast<T>(x);
       }
     }
-  }
+  });
 }
 
 // ////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1077,7 +1077,7 @@ template<> template<int in_D, int s_h, int s_w,int o_i,int o_j> void Conv2D<floa
 #if DEBUG_PATH
   std::cout<<__PRETTY_FUNCTION__<<std::endl;
 #endif
-  for (int im_i = start_h  + s_h/2 ; im_i < in_H - start_h; im_i += s_h)
+  parallel_rows(start_h  + s_h/2, in_H - start_h, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_w  + s_w/2 ; im_j < in_W - start_w; im_j += s_w)
     {
@@ -1111,7 +1111,7 @@ template<> template<int in_D, int s_h, int s_w,int o_i,int o_j> void Conv2D<floa
         m_out(im_nb, (im_i -o_i)/ s_h, (im_j - o_j )/ s_w , filter) = sum8_float(s);
       }
     }
-  }
+  });
 }
 
 #if __AVX512F__

@@ -7,6 +7,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include_directories(..)
+# SADL's thread pool (sadl/parallel.h) uses std::thread.
+find_package(Threads REQUIRED)
+link_libraries(Threads::Threads)
 file(GLOB HEADER_FILES helper.h ../sadl/*.h )
 
 cmake_policy(SET CMP0104 NEW)

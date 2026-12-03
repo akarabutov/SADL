@@ -68,11 +68,18 @@ private:
   bool                                       m_sparsityComputed = false;
   std::string                                m_info;
   void                                       activateLayer(typename layers::Layer<T>::Id id);
+  std::shared_ptr<ThreadPool>                m_pool;
 public:
   bool             load(std::istream &in);
   bool             init(std::vector<Tensor<T>> &in);
   bool             apply(std::vector<Tensor<T>> &in);   // change input for optiz
   void             activateOutput(const std::vector<char> &output_activated);
+
+  // Threads for the heaviest layers (parallel.h); the results do not depend
+  // on them. Without a pool (the default) the model runs on the calling thread.
+  void setThreads(int threads) { m_pool = threads > 1 ? std::make_shared<ThreadPool>(threads) : nullptr; }   // a pool of its own
+  void setThreadPool(std::shared_ptr<ThreadPool> pool) { m_pool = std::move(pool); }                        // one several models share
+  int  threads() const { return m_pool ? m_pool->threads() : 1; }
   const Tensor<T> &result(int idx_out = 0) const { return getLayer(m_ids_output[idx_out]).layer->output(); }
 
   // aditionnal info
@@ -698,6 +705,7 @@ template<typename T> bool Model<T>::compute_sparsity(std::vector<Tensor<T>> &in)
 
 template<typename T> bool Model<T>::apply(std::vector<Tensor<T>> &in)
 {
+  const detail::PoolScope pool_scope(m_pool.get());
 #if DEBUG_VALUES || DEBUG_MODEL
   std::cout << "[INFO] == start model inference ==" << std::endl;
 #endif

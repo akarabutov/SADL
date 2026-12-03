@@ -7,6 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 file(GLOB HEADER_FILES ../sadl/*.h )
 
 include_directories(..)
+# SADL's thread pool (sadl/parallel.h) uses std::thread.
+find_package(Threads REQUIRED)
+link_libraries(Threads::Threads)
 add_executable(test_scalar  test.cpp ${HEADER_FILES})
 add_executable(test_avx2    test.cpp ${HEADER_FILES})
 add_executable(test_avx512  test.cpp ${HEADER_FILES})

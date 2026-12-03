@@ -163,7 +163,8 @@ template<typename T> template<int s_h, int s_w> void Conv2D<T>::conv2d_2x2_s(con
   const int     shift     = kernel.quantizer + m_q;
   const int     cout_by_g = nb_filters / m_groups;
   const int     cin_by_g  = in_D / m_groups;
-  for (int filter = 0; filter < nb_filters; ++filter)
+  parallel_for(nb_filters, conv_work(m_out, kernel), [&](int filter_lo, int filter_hi) {
+  for (int filter = filter_lo; filter < filter_hi; ++filter)
   {
     int offset = (filter / cout_by_g) * cin_by_g;
     for (int im_i = start_h; im_i < in_H; im_i += s_h)
@@ -201,6 +202,7 @@ template<typename T> template<int s_h, int s_w> void Conv2D<T>::conv2d_2x2_s(con
       }
     }
   }
+  });
 }
 
 template<typename T> template<int in_D, int s_h, int s_w> void Conv2D<T>::conv2d_2x2_s_d(const Tensor<T> &A, const Tensor<T> &kernel)
@@ -228,7 +230,8 @@ template<typename T> template<int in_D, int s_h, int s_w> void Conv2D<T>::conv2d
   const int     shift     = kernel.quantizer + m_q;
   const int     cout_by_g = nb_filters / m_groups;
   const int     cin_by_g  = in_D / m_groups;
-  for (int filter = 0; filter < nb_filters; ++filter)
+  parallel_for(nb_filters, conv_work(m_out, kernel), [&](int filter_lo, int filter_hi) {
+  for (int filter = filter_lo; filter < filter_hi; ++filter)
   {
     int offset = (filter / cout_by_g) * cin_by_g;
     for (int im_i = start_h; im_i < in_H; im_i += s_h)
@@ -268,6 +271,7 @@ template<typename T> template<int in_D, int s_h, int s_w> void Conv2D<T>::conv2d
       }
     }
   }
+  });
 }
 
 #if __AVX2__
@@ -302,7 +306,8 @@ template<> template<int in_D, int s_h, int s_w> inline void Conv2D<float>::simd8
   std::cout << __PRETTY_FUNCTION__ << std::endl;
 #endif
 
-  for (int filter = 0; filter < nb_filters; ++filter)
+  parallel_for(nb_filters, conv_work(m_out, kernel), [&](int filter_lo, int filter_hi) {
+  for (int filter = filter_lo; filter < filter_hi; ++filter)
   {
     int offset = (filter / cout_by_g) * cin_by_g;
     for (int im_i = start_h; im_i < in_H; im_i += s_h)
@@ -342,6 +347,7 @@ template<> template<int in_D, int s_h, int s_w> inline void Conv2D<float>::simd8
       }
     }
   }
+  });
 }
 
 #if __AVX512F__

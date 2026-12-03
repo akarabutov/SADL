@@ -257,7 +257,7 @@ template<typename T> template<int s_h, int s_w,int o_i,int o_j> void Conv2D<T>::
 #endif
   int start_i = (o_i == 0) ? ((start_h + s_h - 1) / s_h) * s_h : start_h;
   int start_j = (o_j == 0) ? ((start_w + s_w - 1) / s_w) * s_w : start_w;
-  for (int im_i = start_i; im_i < in_H - start_h; im_i += s_h)
+  parallel_rows(start_i, in_H - start_h, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_j; im_j < in_W - start_w ; im_j += s_w)
     {
@@ -290,7 +290,7 @@ template<typename T> template<int s_h, int s_w,int o_i,int o_j> void Conv2D<T>::
         m_out(im_nb, (im_i -o_i)/ s_h, (im_j - o_j )/ s_w , filter) = static_cast<T>(x);
       }
     }
-  }
+  });
 }
 
 #if __AVX2__
@@ -377,7 +377,7 @@ template<typename T> template<int in_D, int s_h, int s_w, int ihalf_size, int jh
     assert(start_w + s_w - jhalf_size >= 0);
     int start_i = (o_i == 0) ? ((start_h + s_h - 1) / s_h) * s_h : start_h;
     int start_j = (o_j == 0) ? ((start_w + s_w - 1) / s_w) * s_w : start_w;
-    for (int im_i = start_i; im_i < in_H - start_h; im_i += s_h)
+    parallel_rows(start_i, in_H - start_h, s_h, conv_work(m_out, kernel), [&](int im_i)
     {
         for (int im_j = start_j; im_j < in_W - start_w; im_j += s_w)
         {
@@ -406,7 +406,7 @@ template<typename T> template<int in_D, int s_h, int s_w, int ihalf_size, int jh
                 m_out(im_nb, (im_i -o_i)/ s_h, (im_j - o_j )/ s_w , filter) = static_cast<T>(x);
             }
         }
-    }
+    });
 }
 #if __AVX2__
 template<> template<int in_D, int s_h, int s_w, int ihalf_size, int jhalf_size,int o_i,int o_j> void Conv2D<int16_t>::simd16_conv2d_ixj_s_gD_d_core(const Tensor<int16_t> &A, const Tensor<int16_t> &kernel)
@@ -493,7 +493,7 @@ template<typename T> template<int in_D, int ihalf_size, int jhalf_size,int o_i,i
 #endif
   assert(start_h + s_h - ihalf_size >= 0);
   assert(start_w + s_w - jhalf_size >= 0);
-  for (int im_i = start_h + s_h/2; im_i < in_H - start_h; im_i += s_h)
+  parallel_rows(start_h + s_h/2, in_H - start_h, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_w + s_w/2; im_j < in_W - start_w; im_j += s_w)
     {
@@ -522,7 +522,7 @@ template<typename T> template<int in_D, int ihalf_size, int jhalf_size,int o_i,i
         m_out(im_nb, (im_i -o_i)/ s_h, (im_j - o_j )/ s_w , filter) = static_cast<T>(x);
       }
     }
-  }
+  });
 }
 
 #if __AVX512F__
@@ -717,7 +717,7 @@ template<typename T> template<int in_D, int ihalf_size, int jhalf_size,int o_i,i
 #if DEBUG_PATH
   std::cout<<__PRETTY_FUNCTION__<<std::endl;
 #endif
-  for (int im_i = start_h ; im_i < in_H - start_h; im_i += s_h)
+  parallel_rows(start_h, in_H - start_h, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_w ; im_j < in_W - start_w; im_j += s_w)
     {
@@ -748,7 +748,7 @@ template<typename T> template<int in_D, int ihalf_size, int jhalf_size,int o_i,i
         m_out(im_nb, (im_i -o_i)/ s_h, (im_j - o_j )/ s_w , filter) = static_cast<T>(x[filter]);
       }
     }
-  }
+  });
 }
 
 #if __AVX2__

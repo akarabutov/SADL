@@ -69,9 +69,9 @@ python3 converter/main.py --input_onnx pytorch.onnx --output pytorch.sadl
 ### `sample` — Timed inference
 
 ```
-sample_generic   model.sadl [override_size]
-sample_simd256   model.sadl [override_size]
-sample_simd512   model.sadl [override_size]
+sample_generic   model.sadl [override_size [threads]]
+sample_simd256   model.sadl [override_size [threads]]
+sample_simd512   model.sadl [override_size [threads]]
 ```
 
 Loads a model, runs one inference with linearly-spaced synthetic inputs, and prints the elapsed time in milliseconds.
@@ -82,6 +82,10 @@ Loads a model, runs one inference with linearly-spaced synthetic inputs, and pri
 
 The optional `override_size` argument replaces the spatial dimensions (height and width) of all inputs.
 Useful to measure performance at a different resolution than the model was trained on.
+
+The optional `threads` argument (default 1) gives the model a pool of that many threads, the caller's
+included (`Model::setThreads`, `sadl/parallel.h`): the convolutions split their outer loop over them.
+The output is the same with any thread count.
 
 Example:
 

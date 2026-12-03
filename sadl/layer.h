@@ -36,6 +36,7 @@
 #include <array>
 #include <iostream>
 #include "tensor.h"
+#include "parallel.h"
 
 namespace sadl
 {

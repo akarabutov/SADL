@@ -360,20 +360,26 @@ template<typename T> void Conv2DTranspose<T>::conv2dtranspose(int nb_filters, in
 #if DEBUG_PATH
   std::cout<<__PRETTY_FUNCTION__<<std::endl;
 #endif
-  for (int im_i = 0; im_i < out_h; im_i += sh)
+  // Each input pixel (i1, j1) scatters into the rows ii = 2 i1 + ki of
+  // m_tempo. Here each row ii gathers what reaches it instead, from the input
+  // rows and columns in ascending order -- the order in which a scatter over
+  // the input pixels adds to it -- so a row can be computed by one thread and
+  // every sum is the same.
+  const int tempo_h = m_tempo.dims()[1];
+  parallel_rows(0, tempo_h, 1, conv_work(m_out, kernel), [&](int ii)
   {
-    for (int im_j = 0; im_j < out_w; im_j += sw)
+    const int first = ii - kernel_size + 1 > 0 ? ((ii - kernel_size + 1 + sh - 1) / sh) * sh : 0;
+    for (int im_i = first; im_i <= ii && im_i < out_h; im_i += sh)
     {
+      const int ki = ii - im_i;
       const int i1 = im_i / sh;
-      const int j1 = im_j / sw;
-      assert(A.in(im_nb, i1, j1, 0));
-      for (int ki = 0; ki < kernel_size; ++ki)
+      for (int im_j = 0; im_j < out_w; im_j += sw)
       {
-        // fixed
+        const int j1 = im_j / sw;
+        assert(A.in(im_nb, i1, j1, 0));
         for (int kj = 0; kj < kernel_size; ++kj)
         {
           // fixed
-          const int ii = im_i + ki;
           const int jj = im_j + kj;
           for (int filter = 0; filter < nb_filters; ++filter)
           {
@@ -388,8 +394,8 @@ template<typename T> void Conv2DTranspose<T>::conv2dtranspose(int nb_filters, in
         }
       }
     }
-  }
-  for (int im_i = 0; im_i < out_h; ++im_i)
+  });
+  parallel_rows(0, out_h, 1, static_cast<int64_t>(m_out.size()), [&](int im_i)
   {
     for (int im_j = 0; im_j < out_w; ++im_j)
     {
@@ -403,7 +409,7 @@ template<typename T> void Conv2DTranspose<T>::conv2dtranspose(int nb_filters, in
         m_out(im_nb, im_i, im_j, filter) = static_cast<T>(x);
       }
     }
-  }
+  });
 }
 
 // should never be used for perf reasons
@@ -432,14 +438,15 @@ template<typename T> void Conv2DTranspose<T>::conv2dtranspose_2x2(int nb_filters
 #if DEBUG_PATH
   std::cout<<__PRETTY_FUNCTION__<<std::endl;
 #endif
-  int i,j;
-  for (int filter = 0; filter < nb_filters; ++filter)
-  {i=0;
-    for (int im_i = 0; im_i < out_h; im_i += 1)
+  // Every output is one sum of its own: a row of them per thread.
+  parallel_rows(0, out_h, 1, conv_work(m_out, kernel), [&](int im_i)
+  {
+    const int i = im_i % 2;   // the kernel row
+    for (int filter = 0; filter < nb_filters; ++filter)
     {
-      j=0;
       for (int im_j = 0; im_j < out_w; im_j += 1)
       {
+        const int j  = im_j % 2;   // the kernel column
         const int i1 = im_i / sh;
         const int j1 = im_j / sw;
         assert(A.in(im_nb, i1, j1, 0));
@@ -450,14 +457,7 @@ template<typename T> void Conv2DTranspose<T>::conv2dtranspose_2x2(int nb_filters
           COUNTERS_MAC(kernel(i, j, filter, filter_d));
         }
         m_tempo(im_nb, im_i, im_j, filter)= s;
-        j++;
-        if (j>1) j=0;
       }
-      i++;
-      if (i>1) i=0;
-    }
-    for (int im_i = 0; im_i < out_h; ++im_i)
-    {
       for (int im_j = 0; im_j < out_w; ++im_j)
       {
         auto x = m_tempo(im_nb, im_i, im_j, filter);
@@ -468,7 +468,7 @@ template<typename T> void Conv2DTranspose<T>::conv2dtranspose_2x2(int nb_filters
         m_out(im_nb, im_i, im_j, filter) = static_cast<T>(x);
       }
     }
-  }
+  });
 }
 
 

@@ -196,7 +196,7 @@ template<typename T> template<int s_h, int s_w> void Conv2D<T>::conv2d_1x1_s(con
 #endif
   constexpr int im_nb = 0;
   const int     shift = kernel.quantizer + m_q;
-  for (int im_i = start_h; im_i < in_H; im_i += s_h)
+  parallel_rows(start_h, in_H, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_w; im_j < in_W; im_j += s_w)
     {
@@ -217,7 +217,7 @@ template<typename T> template<int s_h, int s_w> void Conv2D<T>::conv2d_1x1_s(con
         m_out(im_nb, im_i / s_w, im_j / s_h, filter_nb) = static_cast<T>(x);
       }
     }
-  }
+  });
 }
 
 template<typename T> template<int in_D, int s_h, int s_w> void Conv2D<T>::conv2d_1x1_s_d(const Tensor<T> &A, const Tensor<T> &kernel)
@@ -248,7 +248,7 @@ template<typename T> template<int in_D, int s_h, int s_w> void Conv2D<T>::conv2d
 #endif
   constexpr int im_nb = 0;
   const int     shift = kernel.quantizer + m_q;
-  for (int im_i = start_h; im_i < in_H; im_i += s_h)
+  parallel_rows(start_h, in_H, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_w; im_j < in_W; im_j += s_w)
     {
@@ -267,7 +267,7 @@ template<typename T> template<int in_D, int s_h, int s_w> void Conv2D<T>::conv2d
         m_out(im_nb, im_i / s_h, im_j / s_w, filter_nb) = static_cast<T>(x);
       }
     }
-  }
+  });
 }
 
 
@@ -300,7 +300,7 @@ template<> template<int in_D, int s_h, int s_w> inline void Conv2D<float>::simd8
   std::cout<<__PRETTY_FUNCTION__<<std::endl;
 #endif
   constexpr int im_nb = 0;
-  for (int im_i = start_h; im_i < in_H; im_i += s_h)
+  parallel_rows(start_h, in_H, s_h, conv_work(m_out, kernel), [&](int im_i)
   {
     for (int im_j = start_w; im_j < in_W; im_j += s_w)
     {
@@ -323,7 +323,7 @@ template<> template<int in_D, int s_h, int s_w> inline void Conv2D<float>::simd8
         m_out(im_nb, im_i / s_h, im_j / s_w, filter) = sum8_float(s);
       }
     }
-  }
+  });
 }
 
 #if __AVX512F__
