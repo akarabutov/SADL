@@ -85,6 +85,11 @@ protected:
 
   template<int s_h, int s_w> void conv2d_2x2_s(const Tensor<T> &A, const Tensor<T> &kernel);
 
+  // float, one group: several filters at once, each output summed in
+  // conv2d_2x2_s's order; false: not handled
+  template<int s_h, int s_w> bool conv2d_2x2_s_by_filters(const Tensor<T> &A, const Tensor<T> &kernel);
+  std::vector<T> m_kernel2x2;   // the kernel as [ki][kj][d][filter], for conv2d_2x2_s_by_filters
+
   // 1x1
   template<int s_h, int s_w> void conv2d_1x1_s_dispatch(const Tensor<T> &A, const Tensor<T> &kernel);
 
