@@ -31,7 +31,12 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 #pragma once
+#include <type_traits>
 #include "layer.h"
+#if __AVX2__ || defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <xmmintrin.h>
+#define SADL_D2S_SSE 1
+#endif
 
 namespace sadl
 {
@@ -65,21 +70,43 @@ template<typename T> void Depth2Space<T>::process_depth2space(Tensor<T> &in, Ten
 
     int Cdst = in.dims()[3] / (factor * factor);
 
+    // out(n, h * factor + bh, w * factor + bw, c) = in(n, h, w, c * factor * factor + bh * factor + bw):
+    // each input pixel's depth, read once in order, goes to factor * factor
+    // output pixels, a row of input pixels per task
+    const int ff = factor * factor;
     for (int n = 0; n < N; n++) {
-        for (int h = 0; h < Hsrc; h++) {
+        parallel_rows(0, Hsrc, 1, static_cast<int64_t>(in.size() / N), [&](int h) {
+            T             *dst_small[64];
+            std::vector<T *> dst_big(ff > 64 ? ff : 0);
+            T **const      dst = ff > 64 ? dst_big.data() : dst_small;
             for (int w = 0; w < Wsrc; w++) {
-                for (int c = 0; c < Cdst; c++) {
-                    for (int bh = 0; bh < factor; bh++) {
-                        for (int bw = 0; bw < factor; bw++) {
-                            for (int i = 0; i < 4; ++i)
-                            {
-                              out(n, h*factor + bh, w*factor+bw, c) = in(n, h, w, c * factor * factor + bh * factor + bw);
-                            }
+                const T *src = &in(n, h, w, 0);
+                for (int bh = 0; bh < factor; bh++)
+                    for (int bw = 0; bw < factor; bw++)
+                        dst[bh * factor + bw] = &out(n, h * factor + bh, w * factor + bw, 0);
+                int c = 0;
+#if SADL_D2S_SSE
+                if constexpr (std::is_same_v<T, float>)
+                {
+                    if (factor == 2)
+                    {
+                        // four channels x the four output pixels: a 4x4 transpose
+                        for (; c + 4 <= Cdst; c += 4, src += 16) {
+                            __m128 r0 = _mm_loadu_ps(src), r1 = _mm_loadu_ps(src + 4), r2 = _mm_loadu_ps(src + 8), r3 = _mm_loadu_ps(src + 12);
+                            _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+                            _mm_storeu_ps(dst[0] + c, r0);
+                            _mm_storeu_ps(dst[1] + c, r1);
+                            _mm_storeu_ps(dst[2] + c, r2);
+                            _mm_storeu_ps(dst[3] + c, r3);
                         }
                     }
                 }
+#endif
+                for (; c < Cdst; c++, src += ff)
+                    for (int k = 0; k < ff; k++)
+                        dst[k][c] = src[k];
             }
-        }
+        });
     }
 }
 
