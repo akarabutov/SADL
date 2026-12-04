@@ -509,14 +509,14 @@ template<> inline bool Conv2DTranspose<float>::conv2dtranspose_by_filters(const 
   std::cout << __PRETTY_FUNCTION__ << std::endl;
 #endif
   const float  *k          = repack(kernel, m_kernelByFilters, false);
-  const int64_t tap_stride = int64_t(in_D) * nb_filters;
+  const int64_t tstride    = tap_stride(in_D, nb_filters);
   if (k_size == 2)
   {
     parallel_rows(0, out_h, 1, conv_work(m_out, kernel), [&](int oi) {
       const int i1 = oi / 2;
       for (int par = 0; par < 2; ++par)
       {
-        const float *kt = k + ((oi % 2) * 2 + par) * tap_stride;
+        const float *kt = k + ((oi % 2) * 2 + par) * tstride;
         int          oj = par;
         for (; oj + 2 < out_w; oj += 4)
         {
@@ -571,7 +571,7 @@ template<> inline bool Conv2DTranspose<float>::conv2dtranspose_by_filters(const 
         {
           for (int c = 0; c < nc; ++c)
           {
-            const float *kt = k + (rk[r] * k_size + ck[0][c]) * tap_stride;
+            const float *kt = k + (rk[r] * k_size + ck[0][c]) * tstride;
             if (pair)
             {
               const float *a[2][1] = { { A.addr(0, ri[r], cj[0][c], 0) }, { A.addr(0, ri[r], cj[1][c], 0) } };
